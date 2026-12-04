@@ -1,4 +1,5 @@
 version: 2
+# Batch scheduled version updates. Security updates use GitHub's security policy.
 multi-ecosystem-groups:
   weekly-dependencies:
     schedule:
