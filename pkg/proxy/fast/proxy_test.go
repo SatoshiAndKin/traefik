@@ -143,9 +143,9 @@ func TestProxyFromEnvironment(t *testing.T) {
 			}
 			t.Cleanup(backendServer.Close)
 
-			var proxyCalled bool
+			var proxyCalled atomic.Bool
 			proxyHandler := http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
-				proxyCalled = true
+				proxyCalled.Store(true)
 
 				if test.auth != nil {
 					proxyAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(test.auth.user+":"+test.auth.password))
@@ -161,29 +161,30 @@ func TestProxyFromEnvironment(t *testing.T) {
 				// CONNECT method
 				conn, err := net.Dial("tcp", req.Host)
 				require.NoError(t, err)
+				defer conn.Close()
 
 				hj, ok := rw.(http.Hijacker)
 				require.True(t, ok)
 
-				rw.WriteHeader(http.StatusOK)
-				connHj, _, err := hj.Hijack()
+				connHj, buffered, err := hj.Hijack()
 				require.NoError(t, err)
+				defer connHj.Close()
 
-				defer func() {
-					_ = connHj.Close()
-					_ = conn.Close()
-				}()
+				// Send the response after hijacking so net/http cannot read the first tunnel byte.
+				_, err = buffered.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
+				require.NoError(t, err)
+				require.NoError(t, buffered.Flush())
 
-				errCh := make(chan error, 1)
+				done := make(chan struct{}, 2)
 				go func() {
-					_, err = io.Copy(connHj, conn)
-					errCh <- err
+					_, _ = io.Copy(connHj, conn)
+					done <- struct{}{}
 				}()
 				go func() {
-					_, err = io.Copy(conn, connHj)
-					errCh <- err
+					_, _ = io.Copy(conn, buffered)
+					done <- struct{}{}
 				}()
-				<-errCh // Wait for one of the copy operations to finish
+				<-done
 			})
 
 			var proxyURL string
@@ -200,7 +201,7 @@ func TestProxyFromEnvironment(t *testing.T) {
 					conn, err := ln.Accept()
 					require.NoError(t, err)
 
-					proxyCalled = true
+					proxyCalled.Store(true)
 
 					conf := &socks5.Config{}
 					if test.auth != nil {
@@ -275,7 +276,7 @@ func TestProxyFromEnvironment(t *testing.T) {
 			} else {
 				assert.Equal(t, "backend", string(body))
 			}
-			assert.True(t, proxyCalled)
+			assert.True(t, proxyCalled.Load())
 		})
 	}
 }

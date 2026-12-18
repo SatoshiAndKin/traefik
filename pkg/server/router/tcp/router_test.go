@@ -1210,7 +1210,7 @@ func checkHTTP(addr string, timeout time.Duration) error {
 
 // checkTCPTLS simulates a TCP client connection.
 // It returns an error if it doesn't receive the expected response.
-func checkTCPTLS(addr string, timeout time.Duration, tlsVersion uint16) (err error) {
+func checkTCPTLS(addr string, timeout time.Duration, tlsVersion uint16) error {
 	tlsConfig := &tls.Config{
 		InsecureSkipVerify: true,
 		ServerName:         "foo.bar",
@@ -1221,18 +1221,16 @@ func checkTCPTLS(addr string, timeout time.Duration, tlsVersion uint16) (err err
 	if err != nil {
 		return err
 	}
-	defer func() {
-		closeErr := conn.Close()
-		if closeErr != nil && err == nil {
-			err = closeErr
-		}
-	}()
+	// The backend can close the socket before the client sends its TLS close alert.
+	defer conn.Close()
 
 	if conn.ConnectionState().Version != tlsVersion {
 		return fmt.Errorf("wrong TLS version. wanted %X, got %X", tlsVersion, conn.ConnectionState().Version)
 	}
 
-	fmt.Fprint(conn, "HELLO")
+	if _, err := fmt.Fprint(conn, "HELLO"); err != nil {
+		return err
+	}
 
 	err = conn.SetReadDeadline(time.Now().Add(timeout))
 	if err != nil {
