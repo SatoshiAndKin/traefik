@@ -81,7 +81,7 @@ jobs:
       contents: read
       actions: read
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         parallel: [12]
         index: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
@@ -163,7 +163,7 @@ jobs:
       - name: Run Integration tests
         run: |
           TESTS=$(echo "${{ steps.test_split.outputs.run}}" | sed 's/\$/\$\$/g')
-          gotestsum --junitfile shard-${{ matrix.index }}-results.xml --packages ./integration -- -test.timeout=20m -v -run "${TESTS}"
+          gotestsum --junitfile shard-${{ matrix.index }}-results.xml --packages ./integration -- -test.timeout=20m -test.failfast -v -run "${TESTS}"
 
       - name: Upload shard test results
         if: always()
