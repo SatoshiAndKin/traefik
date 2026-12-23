@@ -35,7 +35,7 @@ jobs:
           check-latest: true
 
       - name: Run unit tests
-        run: go test -parallel 8 ./cmd/... ./pkg/...
+        run: go test -failfast -parallel 8 ./cmd/... ./pkg/...
 
   test-ui-unit:
     runs-on: ubuntu-latest
