@@ -1,46 +1,48 @@
 version: 2
+# Batch scheduled version updates. Security updates use GitHub's security policy.
+multi-ecosystem-groups:
+  weekly-dependencies:
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 1
 updates:
   - package-ecosystem: gomod
     directories:
       - /
       - /pkg/config/dynamic/ext
-    schedule:
-      interval: weekly
     cooldown:
       default-days: 3
-    open-pull-requests-limit: 3
-
+    patterns:
+      - '*'
+    multi-ecosystem-group: weekly-dependencies
   - package-ecosystem: pip
     directory: /docs
-    schedule:
-      interval: weekly
     cooldown:
       default-days: 3
-    open-pull-requests-limit: 3
-
+    patterns:
+      - '*'
+    multi-ecosystem-group: weekly-dependencies
   - package-ecosystem: docker
     directories:
       - /
       - /docs
       - /webui
-    schedule:
-      interval: weekly
     cooldown:
       default-days: 3
-    open-pull-requests-limit: 3
-
+    patterns:
+      - '*'
+    multi-ecosystem-group: weekly-dependencies
   - package-ecosystem: npm
     directory: /webui
-    schedule:
-      interval: weekly
     cooldown:
       default-days: 3
-    open-pull-requests-limit: 3
-
+    patterns:
+      - '*'
+    multi-ecosystem-group: weekly-dependencies
   - package-ecosystem: github-actions
     directory: /
-    schedule:
-      interval: weekly
     cooldown:
       default-days: 3
-    open-pull-requests-limit: 3
+    patterns:
+      - '*'
+    multi-ecosystem-group: weekly-dependencies
