@@ -28,6 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           report="$RUNNER_TEMP/trivy-results.json"
+          scan_exit=0
           docker run --rm --read-only --cap-drop ALL \
             --security-opt no-new-privileges \
             --user "$(id -u):$(id -g)" --env HOME=/tmp \
@@ -36,9 +37,9 @@ jobs:
             "$TRIVY_IMAGE" fs --include-dev-deps --cache-dir /tmp/trivy-cache \
             --no-progress --disable-telemetry --skip-version-check --offline-scan \
             --scanners vuln,misconfig,secret --skip-dirs /source/.git \
-            --format json --exit-code 0 --timeout 8m /source > "$report"
+            --format json --exit-code 1 --timeout 8m /source > "$report" || scan_exit=$?
 
-          # Report findings during rollout. Keep secret matches and source lines out of logs.
+          # Always retain the inventory and summary, including when findings fail the gate.
           jq -r '
             [.Results[]?] as $targets |
             "Scanned targets with results: \($targets | length)",
@@ -54,3 +55,8 @@ jobs:
             ($targets[] | .Target as $file | .Secrets[]? |
               {rule: .RuleID, severity: .Severity, file: $file, line: .StartLine} | tojson)
           ' "$report" | tee -a "$GITHUB_STEP_SUMMARY"
+
+          if [[ "$scan_exit" -ne 0 ]]; then
+            echo "::error::Trivy found security findings or the scan failed; see the job summary and uploaded inventory."
+            exit "$scan_exit"
+          fi
