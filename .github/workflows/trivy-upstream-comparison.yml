@@ -1,0 +1,101 @@
+name: Trivy upstream comparison
+
+on:
+  pull_request:
+    branches: ["ski-v3.7.17"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Compare pinned upstream and fork inventories
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: traefik/traefik
+          ref: c2f95b0c01003af5c1807f2fe7d1ab75948b8de0
+          path: upstream
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: SatoshiAndKin/traefik
+          ref: 2d5f3ddcabb5236e7f15ebc6a8624884a5b88c6d
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: SatoshiAndKin/traefik
+          ref: 8da6840671b0a59109dbf480080456b613b777b8
+          path: updated
+          persist-credentials: false
+      - name: Scan all three immutable trees with the same Trivy database
+        env:
+          TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+        run: |
+          set -euo pipefail
+          scratch="$(mktemp -d "$RUNNER_TEMP/trivy-comparison.XXXXXX")"
+          mkdir -m 700 "$scratch/cache"
+          for side in upstream baseline updated; do
+            db_args=()
+            if [[ "$side" != upstream ]]; then
+              db_args=(--skip-db-update --skip-java-db-update --skip-check-update)
+            fi
+            scan_exit=0
+            docker run --rm --read-only --cap-drop ALL \
+              --security-opt no-new-privileges \
+              --user "$(id -u):$(id -g)" --env HOME=/tmp \
+              --tmpfs /tmp:rw,mode=1777 \
+              --mount "type=bind,src=$GITHUB_WORKSPACE/$side,dst=/source,readonly" \
+              --mount "type=bind,src=$scratch/cache,dst=/cache" \
+              "$TRIVY_IMAGE" fs --include-dev-deps --cache-dir /cache \
+              --no-progress --disable-telemetry --skip-version-check --offline-scan \
+              --scanners vuln,misconfig,secret --skip-dirs /source/.git \
+              --format json --exit-code 1 --timeout 4m "${db_args[@]}" /source > "$scratch/$side.json" || scan_exit=$?
+            if [[ "$scan_exit" != 0 && "$scan_exit" != 1 ]]; then
+              echo "::error::Trivy scan failed for $side (exit $scan_exit)"
+              exit 1
+            fi
+            jq -e 'type == "object" and (.SchemaVersion != null) and (.Results | type == "array")' "$scratch/$side.json" >/dev/null
+            count="$(jq '[.Results[] | (.Vulnerabilities[]?, .Misconfigurations[]?, .Secrets[]?)] | length' "$scratch/$side.json")"
+            if [[ "$scan_exit" == 1 && "$count" == 0 ]] || [[ "$scan_exit" == 0 && "$count" != 0 ]]; then
+              echo "::error::Unexpected Trivy exit code for $side"
+              exit 1
+            fi
+            echo "$side: findings=$count scan_exit=$scan_exit"
+          done
+          # Compare multiplicities by target, rule/advisory and affected package version
+          # or resource. Do not print secret matches, source lines or raw reports.
+          python3 - "$scratch" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import collections
+          import json
+          import pathlib
+          import sys
+
+          root = pathlib.Path(sys.argv[1])
+          def inventory(name):
+              data = json.loads((root / f"{name}.json").read_text())
+              result = collections.Counter()
+              for target in data["Results"]:
+                  path = target.get("Target", "").removeprefix("/source/")
+                  for item in target.get("Vulnerabilities") or []:
+                      result[("vulnerability", path, item["VulnerabilityID"], item.get("PkgName", ""), item.get("InstalledVersion", ""))] += 1
+                  for item in target.get("Misconfigurations") or []:
+                      cause = item.get("CauseMetadata") or {}
+                      result[("misconfiguration", path, item["ID"], str(cause.get("Resource", "")), "")] += 1
+                  for item in target.get("Secrets") or []:
+                      result[("secret", path, item["RuleID"], "", "")] += 1
+              return result
+
+          upstream, baseline, updated = (inventory(x) for x in ("upstream", "baseline", "updated"))
+          def counts(items):
+              return dict(sorted(collections.Counter({kind: sum(n for key, n in items.items() if key[0] == kind) for kind in ("vulnerability", "misconfiguration", "secret")}).items()))
+          for name, items in (("upstream", upstream), ("baseline", baseline), ("updated", updated), ("shared_updated_upstream", updated & upstream), ("updated_only", updated - upstream), ("upstream_only", upstream - updated), ("removed_from_fork", baseline - updated), ("added_to_fork", updated - baseline)):
+              print(json.dumps({"category": name, "counts": counts(items)}, sort_keys=True))
+              if name in ("updated_only", "upstream_only", "removed_from_fork", "added_to_fork"):
+                  for key, count in sorted(items.items()):
+                      print(json.dumps({"category": name, "kind": key[0], "target": key[1], "id": key[2], "package_or_resource": key[3], "version": key[4], "count": count}, sort_keys=True))
+          PY
